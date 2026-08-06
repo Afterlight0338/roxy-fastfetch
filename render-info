@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+
+set -u
+
+FRAME=$'\033[38;2;119;136;255m'
+KEY=$'\033[38;2;140;180;255m'
+TITLE=$'\033[38;2;198;169;255m'
+TEXT=$'\033[38;2;221;231;255m'
+RESET=$'\033[0m'
+
+command_exists() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+trim() {
+  local value="$*"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+repeat_char() {
+  local char="$1"
+  local count="$2"
+  local output=""
+  local i
+  for ((i = 0; i < count; i++)); do
+    output+="$char"
+  done
+  printf '%s' "$output"
+}
+
+truncate_text() {
+  local value="$1"
+  local limit="$2"
+  if (( limit <= 0 )); then
+    printf ''
+  elif (( ${#value} > limit )); then
+    if (( limit == 1 )); then
+      printf '…'
+    else
+      printf '%s…' "${value:0:limit-1}"
+    fi
+  else
+    printf '%s' "$value"
+  fi
+}
+
+get_uptime() {
+  if command_exists uptime; then
+    uptime -p 2>/dev/null | sed 's/^up //' && return
+  fi
+
+  awk '{
+    total = int($1)
+    days = int(total / 86400)
+    hours = int((total % 86400) / 3600)
+    minutes = int((total % 3600) / 60)
+    if (days > 0) printf "%dd ", days
+    if (hours > 0) printf "%dh ", hours
+    printf "%dm\n", minutes
+  }' /proc/uptime 2>/dev/null
+}
+
+get_memory() {
+  awk '
+    /^MemTotal:/ { total = $2 }
+    /^MemAvailable:/ { available = $2 }
+    END {
+      used = total - available
+      printf "%.1f GiB / %.1f GiB", used / 1048576, total / 1048576
+    }
+  ' /proc/meminfo 2>/dev/null
+}
+
+get_terminal_font() {
+  local font=""
+  local size=""
+  local file
+
+  for file in "$HOME/.config/kitty/kitty.conf" "$HOME"/.config/kitty/*.conf; do
+    [[ -f "$file" ]] || continue
+    while IFS= read -r line; do
+      case "$line" in
+        font_family[[:space:]]*) font="$(trim "${line#font_family}")" ;;
+        font_size[[:space:]]*) size="$(trim "${line#font_size}")" ;;
+      esac
+    done < "$file"
+  done
+
+  [[ -n "$font" ]] || font="JetBrainsMono Nerd Font"
+  [[ -n "$size" ]] && printf '%s %s' "$font" "$size" || printf '%s' "$font"
+}
+
+get_now_playing() {
+  command_exists playerctl || {
+    printf 'Nothing playing'
+    return
+  }
+
+  local player title artist url
+  player="$(playerctl metadata --format '{{playerName}}' 2>/dev/null | head -n 1)"
+  title="$(playerctl metadata xesam:title 2>/dev/null | head -n 1)"
+  artist="$(playerctl metadata xesam:artist 2>/dev/null | head -n 1)"
+  url="$(playerctl metadata xesam:url 2>/dev/null | head -n 1)"
+
+  [[ -n "$title" ]] || {
+    printf 'Nothing playing'
+    return
+  }
+  title="$(trim "$title")"
+  artist="$(trim "$artist")"
+  url="$(trim "$url")"
+
+  title="${title% - YouTube}"
+  title="${title% — YouTube}"
+  title="${title% | YouTube}"
+
+  if [[ -z "$title" ]]; then
+    printf 'Nothing playing'
+  elif [[ "$url" == *youtube.com* || "$url" == *youtu.be* || "$url" == *music.youtube.com* || "$player" == *youtube* ]]; then
+    printf '%s' "$title"
+  elif [[ -n "$artist" && "$artist" != "$title" ]]; then
+    printf '%s — %s' "$title" "$artist"
+  else
+    printf '%s' "$title"
+  fi
+}
+
+os="Linux"
+if [[ -r /etc/os-release ]]; then
+  # shellcheck disable=SC1091
+  source /etc/os-release
+  os="${PRETTY_NAME:-${NAME:-Linux}}"
+fi
+
+host="$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null || hostname -s)"
+kernel="$(uname -r)"
+uptime_value="$(get_uptime)"
+
+packages="Unknown"
+if command_exists nix-store && [[ -e /run/current-system ]]; then
+  packages="$(nix-store --query --requisites /run/current-system 2>/dev/null | wc -l | tr -d ' ') Nix paths"
+elif command_exists nix && command_exists jq; then
+  packages="$(nix profile list --json 2>/dev/null | jq 'length' 2>/dev/null) profile packages"
+fi
+
+shell_name="$(basename "${SHELL:-unknown}")"
+if [[ -n "${KITTY_WINDOW_ID:-}" ]]; then
+  terminal="kitty"
+elif [[ -n "${TERM_PROGRAM:-}" ]]; then
+  terminal="$TERM_PROGRAM"
+else
+  terminal="${TERM:-unknown}"
+fi
+
+terminal_font="$(get_terminal_font)"
+wm="${XDG_CURRENT_DESKTOP:-${XDG_SESSION_DESKTOP:-unknown}}"
+
+cpu="Unknown"
+if command_exists lscpu; then
+  cpu="$(lscpu 2>/dev/null | awk -F: '/Model name/ {sub(/^[[:space:]]+/, "", $2); print $2; exit}')"
+fi
+
+gpu="Unknown"
+if command_exists lspci; then
+  gpu="$(lspci 2>/dev/null | awk -F': ' '/VGA compatible controller|3D controller/ {print $2}' | sed -E 's/ \(rev [^)]+\)$//' | paste -sd '|' - | sed 's/|/ \/ /g')"
+  [[ -n "$gpu" ]] || gpu="Unknown"
+fi
+
+memory="$(get_memory)"
+disk="$(df -hP / 2>/dev/null | awk 'NR == 2 {print $3 " / " $2 " (" $5 ")"}')"
+now_playing="$(get_now_playing)"
+
+icons=(
+  '󰣇' '󰌢' '󰒋' '󰅐' '󰏖' '󰆍' '󰍹' '󰛖' '󰻠' '󰍛' '󰋊' '󰎆'
+)
+keys=(
+  'Operating System' 'Host' 'Kernel' 'Uptime' 'Packages' 'Shell'
+  'Terminal' 'Terminal Font' 'Desktop' 'CPU' 'GPU' 'Memory' 'Disk' 'Now Playing'
+)
+values=(
+  "$os" "$host" "$kernel" "$uptime_value" "$packages" "$shell_name"
+  "$terminal" "$terminal_font" "$wm" "$cpu" "$gpu" "$memory" "$disk" "$now_playing"
+)
+
+# Keep the icon list aligned with the rows. The final two icons are reused below.
+icons+=( '󰋊' '󰎆' )
+
+columns="${COLUMNS:-}"
+if [[ -z "$columns" ]] && command_exists tput; then
+  columns="$(tput cols 2>/dev/null || true)"
+fi
+[[ "$columns" =~ ^[0-9]+$ ]] || columns=100
+
+available=$((columns - 38))
+if (( available < 46 )); then
+  available=$((columns - 4))
+fi
+(( available < 40 )) && available=40
+(( available > 92 )) && available=92
+
+max_line=0
+for ((i = 0; i < ${#keys[@]}; i++)); do
+  line="${icons[i]} ${keys[i]} 󰁔 ${values[i]}"
+  (( ${#line} > max_line )) && max_line=${#line}
+done
+
+inner=$((max_line + 4))
+(( inner < 56 )) && inner=56
+(( inner > available )) && inner=$available
+
+title_text=" ${USER:-afterlight}@$(hostname -s) "
+title_text="$(truncate_text "$title_text" "$inner")"
+remaining=$((inner - ${#title_text}))
+left=$((remaining / 2))
+right=$((remaining - left))
+printf '%b╭%s%b%s%b%s╮%b\n' \
+  "$FRAME" "$(repeat_char '─' "$left")" "$TITLE" "$title_text" \
+  "$FRAME" "$(repeat_char '─' "$right")" "$RESET"
+
+for ((i = 0; i < ${#keys[@]}; i++)); do
+  if [[ "${keys[i]}" == 'Now Playing' ]]; then
+    printf '%b├%s┤%b\n' "$FRAME" "$(repeat_char '─' "$inner")" "$RESET"
+  fi
+
+  key_part="${icons[i]} ${keys[i]} 󰁔 "
+  value_limit=$((inner - 2 - ${#key_part}))
+  shown_value="$(truncate_text "${values[i]}" "$value_limit")"
+  used=$((2 + ${#key_part} + ${#shown_value}))
+  padding=$((inner - used))
+  (( padding < 0 )) && padding=0
+
+  printf '%b│%b %b%s%b%s%b%s %b│%b\n' \
+    "$FRAME" "$RESET" "$KEY" "$key_part" "$TEXT" "$shown_value" \
+    "$RESET" "$(repeat_char ' ' "$padding")" "$FRAME" "$RESET"
+done
+
+printf '%b╰%s╯%b\n' "$FRAME" "$(repeat_char '─' "$inner")" "$RESET"
